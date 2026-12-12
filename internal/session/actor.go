@@ -26,6 +26,7 @@ import (
 	"github.com/Djarvur/goswitch/internal/engine"
 	"github.com/Djarvur/goswitch/internal/hotkey"
 	"github.com/Djarvur/goswitch/internal/layouts"
+	"github.com/Djarvur/goswitch/internal/report"
 )
 
 // defaultVerifyWait is the ADR-004 verify budget the actor STARTS with
@@ -364,6 +365,18 @@ type Actor struct {
 	tapKeyName string
 	comboName  string
 	chordName  string
+	// reportComboName is the report_combo binding's parse cache (the
+	// chordName precedent, with the same empty-disables twist); the
+	// lastAttempt/hasAttempt pair is the remembered LAST correction
+	// attempt (done or skipped — decision 4, quick 261212-ido): the
+	// subject the report_combo press hands to the sink. reportSink is the
+	// conversions.log seam (UseReporter); nil = no surface, a live attempt
+	// is consumed silently (the degenerate never seen in production — the
+	// wiring always installs the writer).
+	reportComboName string
+	lastAttempt     report.Record
+	hasAttempt      bool
+	reportSink      func(report.Record)
 	// MACR state (plan 03-05, ADR-005): the Super-hold window of the
 	// consumed-upstream detect (b.2) with its letter witness, the pending
 	// remap awaiting the hold's end, the layer's counters (the goswitchctl
@@ -702,10 +715,16 @@ type Options struct {
 	FlipAfterCorrection bool
 	WordLayoutCombo     hotkey.Binding
 	ModeSwitchChord     hotkey.Binding
-	MACREnabled         bool
-	MACRLetters         map[rune]bool
-	MACRApps            []string
-	MACRAltModifier     string
+	// ReportCombo is the «сообщить о неверной конвертации» binding (quick
+	// task 261212-ido): the ZERO Binding is the DISABLED state — the
+	// mode_switch_chord precedent (no built-in fallback; the daemon wiring
+	// feeds config.Defaults' ctrl+alt_r through SetOptions and an attached
+	// document folds it live, empty = off).
+	ReportCombo     hotkey.Binding
+	MACREnabled     bool
+	MACRLetters     map[rune]bool
+	MACRApps        []string
+	MACRAltModifier string
 	// The autocorrect layer (plan 06-06, D-53/D-54): OFF at the zero value —
 	// the unit corpus and the no-SetOptions path — exactly like MACR above.
 	// AutoCorrectBlocklist carries the D-53 revision's regex patterns: a
@@ -1025,6 +1044,18 @@ func (a *Actor) UseClipboard(c *clipboard.Clipboard) {
 	defer a.mu.Unlock()
 
 	a.clip = c
+}
+
+// UseReporter installs the conversions.log sink — the seam the daemon
+// wiring feeds with report.Writer.Report (quick task 261212-ido). nil
+// clears the surface: a live attempt is then consumed silently, never a
+// panic. The handoff itself runs OFF the keypress (the reportCombo branch
+// spawns the call), so the sink is free to block on I/O.
+func (a *Actor) UseReporter(fn func(report.Record)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.reportSink = fn
 }
 
 // UseAppid installs a prepared identity source — the wiring/test seam of
@@ -1834,10 +1865,11 @@ func (a *Actor) VerifyExpiry(epoch uint64) {
 	// this round's expiry is the wezterm signature learned on the living
 	// context. The class persists for the context's remaining life and is
 	// cleared by HandleLifecycle (FocusOut/Reset).
+	p := a.pending // captured before resolvePending — the report capture needs the round's range
 	a.setVerifyDead(true)
 	a.resolvePending()
 	a.clearAfter()
-	a.skipCorrection("verify-timeout")
+	a.skipCorrection("verify-timeout", p.rng.token, p.converted, time.Since(p.armed))
 	a.settleCombo() // the round closed by timeout — the combo's flip still fires
 }
 
@@ -2383,14 +2415,71 @@ func (a *Actor) flipGraceExpiry(epoch uint64) {
 
 // skipCorrection records one D-20 refusal: the INFO reason record (one
 // line, the reason slug, nothing touched) and the counters the control
-// surface reports. The caller holds the mutex.
-func (a *Actor) skipCorrection(reason string) {
+// surface reports — and REMEMBERS the attempt for the report surface
+// (decision 4, quick 261212-ido): a refused correction is a real attempt
+// (the user's gesture ran the ladder and the daemon declined), so it is a
+// valid report subject. The text triple rides along where the caller has
+// it in scope (nil where there is no text — the empty-buffer refusal
+// carries neither side); the INFO record stays byte-as-today, text-free.
+// The caller holds the mutex.
+func (a *Actor) skipCorrection(reason string, before, converted []rune, latency time.Duration) {
 	a.corrSkipped++
 	if a.skipReasons == nil {
 		a.skipReasons = make(map[string]int)
 	}
 	a.skipReasons[reason]++
 	slog.Info("correction skipped", "reason", reason)
+	rec := report.Record{
+		TS:        time.Now(),
+		Outcome:   "skipped",
+		Reason:    reason,
+		App:       a.quietFocusedApp(),
+		LatencyMS: latency.Milliseconds(),
+		Before:    string(before),
+		After:     string(converted),
+	}
+	if dir, ok := correct.Detect(before); ok {
+		rec.Dir = reportDir(dir)
+	}
+	a.rememberAttempt(rec)
+}
+
+// rememberAttempt stores the last correction attempt under the mutex —
+// the single write point of the report memory. Deliberately NOT recorded:
+// the autocorrect abstentions (recordACAbstain) are PRE-correction
+// non-events — the user never acted, so a non-attempt never becomes a
+// report subject (decision 4). The caller holds the mutex.
+func (a *Actor) rememberAttempt(rec report.Record) {
+	a.lastAttempt = rec
+	a.hasAttempt = true
+}
+
+// quietFocusedApp reads the focused app identity for the report capture —
+// nil-safe and SILENT (an error or a missing identity is an empty string):
+// deliberately NOT acFocusedApp, whose WARN/DEBUG semantics serve the
+// autocorrect gates and must not sound on ordinary corrections. The
+// caller holds the mutex.
+func (a *Actor) quietFocusedApp() string {
+	if a.appid == nil {
+		return ""
+	}
+	app, err := a.appid.FocusedApp()
+	if err != nil {
+		return ""
+	}
+
+	return app
+}
+
+// reportDir maps the correct.Detect direction onto the report package's
+// string vocabulary (the mapping lives here — report imports nothing
+// internal); an undetectable direction maps to "" (omitempty drops it).
+func reportDir(d correct.Dir) string {
+	if d == correct.ENtoRU {
+		return report.DirEnRu
+	}
+
+	return report.DirRuEn
 }
 
 // countCorrectionDone records one completed correction — the D-24
@@ -2509,6 +2598,19 @@ func (a *Actor) applySnapshotBindings(snap config.Config) {
 		} else if binding, err := hotkey.ParseBinding(name); err == nil {
 			a.opts.ModeSwitchChord = binding
 			a.chordName = name
+		}
+	}
+	if name := snap.Hotkeys.ReportCombo; name != a.reportComboName {
+		// report_combo — the SAME EMPTY-DISABLES twist (quick task
+		// 261212-ido): "" clears the live binding, a non-empty parse
+		// failure — impossible from a validated document — keeps the
+		// last-good binding (the D-32 discipline).
+		if name == "" {
+			a.reportComboName = name
+			a.opts.ReportCombo = hotkey.Binding{}
+		} else if binding, err := hotkey.ParseBinding(name); err == nil {
+			a.opts.ReportCombo = binding
+			a.reportComboName = name
 		}
 	}
 }
@@ -2676,7 +2778,7 @@ func (a *Actor) handleSurroundingLocked(text string, cursorPos, anchorPos uint32
 				return nil, false
 			}
 			a.resolvePending()
-			a.skipCorrection("verify-mismatch")
+			a.skipCorrection("verify-mismatch", p.rng.token, p.converted, time.Since(p.armed))
 			a.settleCombo() // the word half settled by refusal — the D-36 flip still fires
 		}
 
@@ -2964,12 +3066,13 @@ func (a *Actor) runClipboardRung(paste []rune) {
 
 // recordSkip records one D-20 refusal from the mutex-free rung: a brief
 // re-acquisition of the actor mutex around the counter (skipCorrection's
-// contract — the caller holds the mutex).
+// contract — the caller holds the mutex). The rung's refusals have no
+// range text in scope — the nil triple, zero latency.
 func (a *Actor) recordSkip(reason string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.skipCorrection(reason)
+	a.skipCorrection(reason, nil, nil, 0)
 }
 
 // forwardCtrlV replays the paste over the active selection: the owner
@@ -3573,6 +3676,16 @@ func (a *Actor) feedKey(ev engine.EngineEvent) bool {
 	}
 
 	if a.modeSwitchChord(ev) {
+		return true
+	}
+
+	// The report combo (quick task 261212-ido) sits AFTER the pinned
+	// branches (the word-layout combo and the mode-switch chord keep their
+	// priority; the documented defaults — shift+ctrl_r, super+space,
+	// ctrl+alt_r — do not collide). Binding-name duplicates across the
+	// document are not validated — the FIRST matching branch wins; this
+	// comment pins that order as the contract.
+	if a.reportCombo(ev) {
 		return true
 	}
 
@@ -4223,6 +4336,45 @@ func (a *Actor) modeSwitchChord(ev engine.EngineEvent) bool {
 	return true
 }
 
+// reportCombo is the report branch of feedKey (quick task 261212-ido): a
+// press of the bound combo key under its held modifiers — the same
+// press-side held-mask rule as the chord above — CONSUMES the key, logs
+// the text-free combo record, kills any pending tap series (the deliberate
+// Reset, Pitfall 4) and hands the LAST remembered correction attempt
+// (decision 4: the performed one or a refusal, with its appid/level/
+// direction/ts/latency/pair context) to the sink ON ITS OWN GOROUTINE —
+// the keypress never waits on I/O (the <50 ms budget is structural: the
+// branch does no I/O, the Writer serializes its own appends), the field
+// text is never touched (decision 1: log-only). With no attempt
+// remembered the press is the text-free nothing-to-report no-op; with no
+// sink installed a live attempt is consumed silently (the degenerate the
+// tests and the wiring always avoid). The caller holds the mutex.
+func (a *Actor) reportCombo(ev engine.EngineEvent) bool {
+	c := a.opts.ReportCombo
+	if c.Keyval == 0 || ev.Keyval != c.Keyval {
+		return false
+	}
+	if held := c.ModMask &^ hotkey.FamilyMask(c.Keyval); ev.Mods&held != held {
+		return false
+	}
+	a.fsm.Feed(hotkey.Reset{}, a.elapsed())
+	slog.Info("combo", "kind", "report")
+	if !a.hasAttempt {
+		slog.Info("conversion report", "outcome", "nothing-to-report")
+
+		return true
+	}
+	snap := a.lastAttempt
+	if a.reportSink == nil {
+		return true // silent consume — the Writer cannot be reached
+	}
+	sink := a.reportSink
+	go sink(snap)
+	slog.Info("conversion report", "outcome", "logged")
+
+	return true
+}
+
 // startCorrection launches the correction of the Double decision: with an
 // active selection in the last surrounding push the range is that selection
 // (CORR-03, D-30 — the selection takes precedence over the buffer, whatever
@@ -4288,7 +4440,7 @@ func (a *Actor) startSelectionCorrection(sel selectionSpec, runes []rune) {
 	eng := a.emitter() // one atomic snapshot for both emitter reads
 	converted, changed, ok := correct.ConvertRuns(runes)
 	if !ok {
-		a.skipCorrection(refusalReason(runes))
+		a.skipCorrection(refusalReason(runes), runes, nil, time.Since(armed))
 		a.settleCombo()
 
 		return
@@ -4304,7 +4456,7 @@ func (a *Actor) startSelectionCorrection(sel selectionSpec, runes []rune) {
 		return
 	}
 	if eng == nil {
-		a.skipCorrection("no-engine")
+		a.skipCorrection("no-engine", runes, converted, time.Since(armed))
 		a.settleCombo()
 
 		return
@@ -4369,14 +4521,16 @@ func (a *Actor) startRangeCorrection(rng correctionRange) {
 	armed := time.Now()
 	eng := a.emitter() // one atomic snapshot for both emitter reads
 	if len(rng.token) == 0 {
-		a.skipCorrection("empty-buffer")
+		// The text-less refusal: no triple at all — neither side of the
+		// pair exists (the omitempty discipline drops both).
+		a.skipCorrection("empty-buffer", nil, nil, 0)
 		a.settleCombo() // no word — the flip is the combo's primary intent
 
 		return
 	}
 	converted, changed, ok := correct.ConvertRuns(rng.token)
 	if !ok {
-		a.skipCorrection(refusalReason(rng.token))
+		a.skipCorrection(refusalReason(rng.token), rng.token, nil, time.Since(armed))
 		a.settleCombo()
 
 		return
@@ -4394,7 +4548,7 @@ func (a *Actor) startRangeCorrection(rng correctionRange) {
 		return
 	}
 	if eng == nil {
-		a.skipCorrection("no-engine")
+		a.skipCorrection("no-engine", rng.token, converted, time.Since(armed))
 		a.settleCombo()
 
 		return
@@ -4576,7 +4730,7 @@ func (a *Actor) executeLevel2(rng correctionRange, converted []rune, armed time.
 	// non-destructively. The guard covers the WHOLE machine window
 	// (T-10-17-01): chunks, the drain-settle wait, every exit.
 	if a.level2Busy {
-		a.skipCorrection("correction-busy")
+		a.skipCorrection("correction-busy", nil, nil, 0)
 		a.settleCombo()
 
 		return
@@ -4588,7 +4742,7 @@ func (a *Actor) executeLevel2(rng correctionRange, converted []rune, armed time.
 		// D-27: the Backspace series would exceed the cap and this client
 		// has no DeleteSurroundingText — refuse silently, not one deletion.
 		a.machineSettle() // the guard clears on EVERY exit (WR-01); the held keys ride free
-		a.skipCorrection("backspace-cap")
+		a.skipCorrection("backspace-cap", rng.token, converted, time.Since(armed))
 		a.settleCombo()
 
 		return
@@ -4967,6 +5121,24 @@ func (a *Actor) logCorrectionDone(level correct.Level, token, converted []rune, 
 		"source", string(token),
 		"result", string(converted),
 		"latency_ms", latency.Milliseconds())
+	// The report memory (decision 4, quick 261212-ido): every ladder level
+	// converges here, so the completed attempt is remembered with its pair
+	// and context. string([]rune) allocates an immutable copy — no further
+	// cloning is needed; the journal above stays text-free (D-20), the pair
+	// travels only to the conversions.log consent surface.
+	rec := report.Record{
+		TS:        time.Now(),
+		Outcome:   "done",
+		Level:     int(level),
+		App:       a.quietFocusedApp(),
+		LatencyMS: latency.Milliseconds(),
+		Before:    string(token),
+		After:     string(converted),
+	}
+	if dir, ok := correct.Detect(token); ok {
+		rec.Dir = reportDir(dir)
+	}
+	a.rememberAttempt(rec)
 }
 
 // resolvePending retires the pending fix together with its deadline timer;

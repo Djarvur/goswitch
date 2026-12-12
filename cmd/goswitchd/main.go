@@ -32,6 +32,7 @@ import (
 	"github.com/Djarvur/goswitch/internal/hotkey"
 	"github.com/Djarvur/goswitch/internal/indicator"
 	"github.com/Djarvur/goswitch/internal/logging"
+	"github.com/Djarvur/goswitch/internal/report"
 	"github.com/Djarvur/goswitch/internal/session"
 	"github.com/Djarvur/goswitch/internal/sound"
 )
@@ -706,17 +707,39 @@ func newActor(cfg config.Config, watcher *config.Watcher) *session.Actor {
 	if err != nil {
 		slog.Warn("mode switch chord disabled", "reason", err.Error())
 	}
+	// The report_combo binding resolves here (quick task 261212-ido): an
+	// EMPTY value is the quiet DISABLED state (a valid configuration, not
+	// an error — the chord form above warns on it; here the empty check
+	// precedes the parse, decision 3), a non-empty parse failure is a
+	// wiring/document bug — WARNed and the binding stays disabled (the
+	// zero Binding), never a daemon start failure.
+	reportCombo := hotkey.Binding{}
+	if name := cfg.Hotkeys.ReportCombo; name != "" {
+		binding, err := hotkey.ParseBinding(name)
+		if err != nil {
+			slog.Warn("report combo disabled", "reason", err.Error())
+		} else {
+			reportCombo = binding
+		}
+	}
 	actor.SetOptions(session.Options{
 		BackspaceCap:        cfg.Correction.BackspaceCap,
 		ClipboardRung:       cfg.Correction.ClipboardRung,
 		FlipAfterCorrection: cfg.Correction.FlipAfterCorrection,
 		ModeSwitchChord:     chord,
+		ReportCombo:         reportCombo,
 		// The sound switch of the startup document (plan 07-08): the
 		// owner's default ON through the Effective truth — an explicit
 		// enabled: false mutes from the first gesture; a attached source
 		// re-folds it live per event (the hot-reload contour).
 		SoundEnabled: cfg.Sound.EffectiveEnabled(),
 	})
+	// The conversions.log surface is wired ALWAYS (quick task 261212-ido):
+	// the writer resolves the state-home path per environment, and an
+	// unresolvable one degrades to the writer's disabled mode (a WARN on
+	// every press, never a panic). Installed BEFORE AttachConfig — the
+	// first snapshot's fold may only override the binding, the sink stays.
+	actor.UseReporter(report.New(report.ResolvePath()).Report)
 	if watcher != nil {
 		actor.AttachConfig(watcher)
 		// The startup document is in force AT STARTUP (plan 07-06, the
