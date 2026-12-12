@@ -2,7 +2,12 @@
 # D-09: mise tasks replace a Makefile; tools install per-project via `mise install`.
 [tools]
 go = "1.23"
-golangci-lint = "2"
+# golangci-lint pinned EXACTLY (the D-38 goreleaser precedent: exact pin =
+# local == CI, Pitfall 10 version drift): the floating "2" let CI pick
+# 2.16.0 (released 2026-12-09) while local caches lagged on 2.15 — CI lint
+# went red on PR #35 over four new gosec checks (G301/G306) no local run
+# saw.
+golangci-lint = "2.16.0"
 # Release tool (D-38) — CI/билд-инструмент, НЕ зависимость демона (go.mod не
 # меняется). Пин здесь — единый источник версий локально и в CI (D-09/D-11,
 # Pitfall 10): release.yml ставит его тем же `mise install`.
