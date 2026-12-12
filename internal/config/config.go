@@ -118,6 +118,14 @@ type Hotkeys struct {
 	TapKey          string `yaml:"tap_key"`
 	WordLayoutCombo string `yaml:"word_layout_combo"`
 	ModeSwitchChord string `yaml:"mode_switch_chord"`
+	// ReportCombo is the «сообщить о неверной конвертации» binding (quick
+	// task 261212-ido): its press records the last correction attempt (the
+	// performed one or a refusal) as one JSONL line in the conversions.log
+	// consent surface — log-only, the field text is never touched. An EMPTY
+	// value (or a missing key — the same decode) is the DISABLED state, the
+	// mode_switch_chord precedent: documents written before the key load
+	// with the binding off, never defaulted on.
+	ReportCombo string `yaml:"report_combo"`
 }
 
 // Timeouts are the timing parameters, in milliseconds.
@@ -275,6 +283,7 @@ func Defaults() Config {
 			TapKey:          defTapKey,
 			WordLayoutCombo: defCombo,
 			ModeSwitchChord: defModeSwitchChord,
+			ReportCombo:     defReportCombo,
 		},
 		Timeouts: Timeouts{
 			TapWindowMs:  defaultTapWindowMs,
@@ -331,6 +340,12 @@ const (
 	defTapKey          = "shift_r"
 	defCombo           = "shift+ctrl_r"
 	defModeSwitchChord = "super+space"
+	// defReportCombo is the report_combo default (quick task 261212-ido):
+	// Right Shift is the bare-tap territory, Shift+RightCtrl the word
+	// combo, Super+Space the mode chord, and GNOME itself owns Alt+Shift_L
+	// and Super+Space (switch-input-source) — Ctrl+RightAlt (ctrl+alt_r)
+	// is the free, memorable gesture for «сообщить о неверной конвертации».
+	defReportCombo = "ctrl+alt_r"
 )
 
 // Validate enforces the ranges and closed vocabularies; every error names
@@ -360,13 +375,13 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// validate resolves both bindings through the closed hotkey name tables —
+// validate resolves the bindings through the closed hotkey name tables —
 // an unknown name anywhere rejects the config (D-33). The tap key must
 // additionally be a BARE key (WR-02): tap semantics are key-only — the FSM
 // tracks a single keyval and no modifier state — so a modifier-bearing
 // tap_key would pass the binding grammar and "apply" while its modifier
-// tokens are silently ignored. The combo is the only binding that uses
-// modifiers.
+// tokens are silently ignored. The word-layout combo, the mode-switch
+// chord and report_combo are the modifier-bearing bindings.
 func (h Hotkeys) validate() error {
 	if strings.Contains(h.TapKey, "+") {
 		return fmt.Errorf("hotkeys.tap_key %q: %w", h.TapKey, errTapKeyBare)
@@ -377,15 +392,25 @@ func (h Hotkeys) validate() error {
 	if _, err := hotkey.ParseBinding(h.WordLayoutCombo); err != nil {
 		return fmt.Errorf("hotkeys.word_layout_combo %q: %w", h.WordLayoutCombo, err)
 	}
-	if h.ModeSwitchChord == "" {
-		// The chord is DISABLED by an empty value — the missing-key
-		// compatibility rule (the macr.alt_modifier empty precedent):
-		// documents written before the key exist load unchanged with the
-		// chord off, never defaulted on.
-		return nil
+	// The chord is DISABLED by an empty value — the missing-key
+	// compatibility rule (the macr.alt_modifier empty precedent):
+	// documents written before the key exist load unchanged with the
+	// chord off, never defaulted on. The guard form (not the old early
+	// return): the third branch below must stay reachable when the chord
+	// is empty.
+	if h.ModeSwitchChord != "" {
+		if _, err := hotkey.ParseBinding(h.ModeSwitchChord); err != nil {
+			return fmt.Errorf("hotkeys.mode_switch_chord %q: %w", h.ModeSwitchChord, err)
+		}
 	}
-	if _, err := hotkey.ParseBinding(h.ModeSwitchChord); err != nil {
-		return fmt.Errorf("hotkeys.mode_switch_chord %q: %w", h.ModeSwitchChord, err)
+	// report_combo — the same empty-disables form (quick task 261212-ido):
+	// documents written before the key exist load with the binding off,
+	// never defaulted on; a non-empty name outside the closed tables
+	// rejects the whole config (D-33).
+	if h.ReportCombo != "" {
+		if _, err := hotkey.ParseBinding(h.ReportCombo); err != nil {
+			return fmt.Errorf("hotkeys.report_combo %q: %w", h.ReportCombo, err)
+		}
 	}
 
 	return nil
