@@ -172,8 +172,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-11T00:00:00Z
-Stopped at: Quick task 261111-i9r завершён — README RU/EN получили «Протестировано»/«Где предположительно заработает» (Ubuntu 24.04/GNOME 46 + границы arm64/GNOME>46/без-IBus/X11); PR #32 («Альтернативы» + docs/IDEAS.md) слит 2026-11-11; релиз v1.2.3 опубликован 2026-11-11 10:27 UTC (Latest, оба архива + checksums); next: /gsd-new-milestone (вход — P1-идеи docs/IDEAS.md)
+Last session: 2026-12-12T00:00:00Z
+Stopped at: Quick task 261212-ido завершён — хоткей report_combo (дефолт ctrl+alt_r, пусто = выключено): последняя попытка конвертации было/стало пишется в JSONL ~/.local/state/goswitch/conversions.log (D-20 не ослаблена — journald текст-свободен); PR #35 слит 2026-12-12 после gosec-фикса (golangci-lint 2.16.0 поднял G301/G306 на старых файлах — точный пин линтера в mise.toml, прецедент D-38); релиз v1.2.4 опубликован 2026-12-12 11:09 UTC (Latest, оба архива + checksums) и установлен локально (бинарники в ~/.local/bin, daemon version=1.2.4, config_valid=true); живая проверка хоткея — на ВМ goswitch-stand (директива 6); next: /gsd-new-milestone (вход — P1-идеи docs/IDEAS.md)
 Resume file: None
 
 ## Operator Next Steps
