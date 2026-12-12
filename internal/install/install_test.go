@@ -502,6 +502,7 @@ func TestInstall_ComponentXMLMirrorsWireIdentity(t *testing.T) {
 	}
 
 	assertPerm(t, xmlPath, 0o644)
+	assertPerm(t, filepath.Dir(xmlPath), 0o750) // permDir (G301, ASVS V14)
 	assertOnlyEntry(t, filepath.Dir(xmlPath), "goswitch.xml")
 }
 
@@ -543,6 +544,7 @@ func TestInstall_UnitAbsoluteExecStart(t *testing.T) {
 	}
 
 	assertPerm(t, unitPath, 0o644)
+	assertPerm(t, filepath.Dir(unitPath), 0o750) // permDir (G301, ASVS V14)
 }
 
 // TestInstall_DaemonBinaryMissing pins the preflight refusal: no goswitchd
@@ -590,6 +592,7 @@ func TestInstall_StateFileOutsideConfigDir(t *testing.T) {
 		t.Error("state found inside ~/.config/goswitch — Pitfall 8 places it in ~/.local/share/goswitch")
 	}
 	assertPerm(t, statePath, 0o600)
+	assertPerm(t, filepath.Dir(statePath), 0o750) // permDir — the dir holds the private restore key (G301)
 }
 
 // errA11yGetRefused is the corpus's simulated a11y-key read refusal (the

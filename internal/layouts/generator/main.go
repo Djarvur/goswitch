@@ -28,7 +28,11 @@ const (
 	keysymsHeader = "/usr/include/ibus-1.0/ibuskeysyms.h"
 	generatedFile = "tables.go"
 
-	filePerm = 0o644
+	// filePerm is 0600, not 0644: the generated tables.go is committed to
+	// git — perms never survive git anyway, and the strict default is the
+	// safe shape for a dev-machine write (gosec G306 under golangci-lint
+	// 2.16.0).
+	filePerm = 0o600
 
 	// A keysym value in this range maps to its Latin-1 rune directly.
 	latin1Min = 0x20

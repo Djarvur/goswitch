@@ -47,7 +47,11 @@ const (
 const (
 	permPrivate = 0o600 // install-state.json — the restore key of the desktop
 	permPublic  = 0o644 // component XML and the user unit
-	permDir     = 0o755 // created directories (XDG-shape defaults)
+	// permDir is 0750, not the XDG 0755: a single-user session reads
+	// everything through the owner, the state dir holds the private
+	// restore key, and group/other have no business in the install tree
+	// (gosec G301 under golangci-lint 2.16.0).
+	permDir = 0o750
 )
 
 // The $HOME-relative paths this package owns. The state location is a

@@ -13,13 +13,19 @@ import (
 // Corpus literals named once for the strict lint's goconst (the 02-01
 // wordEN/wordRU idiom); shared with load_test.go of this test package.
 const (
-	defTapKey        = "shift_r"
-	defCombo         = "shift+ctrl_r"
-	defChord         = "super+space"
-	fieldTapWindow   = "timeouts.tap_window_ms"
-	fieldVerifyWait  = "timeouts.verify_wait_ms"
-	fieldTapKey      = "hotkeys.tap_key"
-	fieldChord       = "hotkeys.mode_switch_chord"
+	defTapKey       = "shift_r"
+	defCombo        = "shift+ctrl_r"
+	defChord        = "super+space"
+	defReportCombo  = "ctrl+alt_r"
+	fieldTapWindow  = "timeouts.tap_window_ms"
+	fieldVerifyWait = "timeouts.verify_wait_ms"
+	fieldTapKey     = "hotkeys.tap_key"
+	fieldChord      = "hotkeys.mode_switch_chord"
+
+	// fieldReportCombo is the «сообщить о неверной конвертации» key
+	// (quick task 261212-ido): the closed-table name whose press logs the
+	// last correction attempt (the conversions.log consent surface).
+	fieldReportCombo = "hotkeys.report_combo"
 	fieldMACRLetters = "macr.letters"
 	fieldMACRApps    = "macr.apps"
 	fieldMACRAltMod  = "macr.alt_modifier"
@@ -93,6 +99,14 @@ func TestDefaults(t *testing.T) {
 	if got.Hotkeys.ModeSwitchChord != defChord {
 		t.Errorf("%s = %q, want %q (owner decision 2: goswitch owns Super+Space)",
 			fieldChord, got.Hotkeys.ModeSwitchChord, defChord)
+	}
+	if got.Hotkeys.ReportCombo != defReportCombo {
+		t.Errorf("%s = %q, want %q (quick 261212-ido: Alt+Shift_L and Super+Space are owned by GNOME, "+
+			"shift_r is the bare-tap territory, shift+ctrl_r the word combo — ctrl+alt_r is free)",
+			fieldReportCombo, got.Hotkeys.ReportCombo, defReportCombo)
+	}
+	if err := config.Defaults().Validate(); err != nil {
+		t.Errorf("Defaults() does not validate with the report_combo key: %v", err)
 	}
 	if got.Timeouts.TapWindowMs != 300 {
 		t.Errorf("%s = %d, want 300", fieldTapWindow, got.Timeouts.TapWindowMs)
@@ -832,6 +846,85 @@ func TestLoad_ModeSwitchChord(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), fieldChord) {
 			t.Errorf("error %q does not name the field %q", err, fieldChord)
+		}
+	})
+}
+
+// reportDocYAML renders a complete document with the given
+// hotkeys.report_combo YAML value — the decode corpus's template (the
+// chordDocYAML idiom: full document, one key under test). The chordDocNoKey
+// shape — chordDocYAML(defChord) itself — doubles as the without-the-key
+// document, since every pre-261212 document predates the key.
+func reportDocYAML(value string) string {
+	return strings.Replace(chordDocYAML(defChord),
+		"  mode_switch_chord: "+defChord+"\n",
+		"  mode_switch_chord: "+defChord+"\n  report_combo: "+value+"\n",
+		1,
+	)
+}
+
+// TestLoad_ReportCombo pins the decode/validation surface of the
+// «сообщить о неверной конвертации» key (quick task 261212-ido): explicit
+// closed-table names decode and validate, an EXPLICIT empty string decodes
+// "" and validates (the binding is disabled — the missing-key compatibility
+// rule, the mode_switch_chord empty precedent, so every pre-existing
+// document loads unchanged), and a garbage name refuses the WHOLE document
+// (D-33) with an error naming both the field and the offending value.
+func TestLoad_ReportCombo(t *testing.T) {
+	t.Parallel()
+
+	t.Run("explicit closed-table values decode and validate", func(t *testing.T) {
+		t.Parallel()
+
+		for _, name := range []string{defReportCombo, "ctrl+alt_l", "super+space", "alt+shift_l"} {
+			cfg, err := config.Load(writeConfig(t, reportDocYAML(name)))
+			if err != nil {
+				t.Fatalf("Load(%s doc): %v", name, err)
+			}
+			if cfg.Hotkeys.ReportCombo != name {
+				t.Errorf("%s = %q, want %q", fieldReportCombo, cfg.Hotkeys.ReportCombo, name)
+			}
+		}
+	})
+
+	t.Run("explicit empty disables", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := config.Load(writeConfig(t, reportDocYAML(`""`)))
+		if err != nil {
+			t.Fatalf("Load(empty doc): %v", err)
+		}
+		if cfg.Hotkeys.ReportCombo != "" {
+			t.Errorf("%s = %q, want %q (empty = the binding is disabled)",
+				fieldReportCombo, cfg.Hotkeys.ReportCombo, "")
+		}
+	})
+
+	t.Run("document without the key loads unchanged", func(t *testing.T) {
+		t.Parallel()
+
+		cfg, err := config.Load(writeConfig(t, chordDocYAML(defChord)))
+		if err != nil {
+			t.Fatalf("Load(pre-261212 doc): %v", err)
+		}
+		if cfg.Hotkeys.ReportCombo != "" {
+			t.Errorf("%s = %q, want %q — a missing key decodes disabled, never defaulted",
+				fieldReportCombo, cfg.Hotkeys.ReportCombo, "")
+		}
+	})
+
+	t.Run("garbage refuses the whole document naming field and value", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := config.Load(writeConfig(t, reportDocYAML("ctrl+capsl")))
+		if err == nil {
+			t.Fatalf("Load(garbage report_combo) = nil error, want a whole-document rejection (D-33)")
+		}
+		if !strings.Contains(err.Error(), fieldReportCombo) {
+			t.Errorf("error %q does not name the field %q", err, fieldReportCombo)
+		}
+		if !strings.Contains(err.Error(), "ctrl+capsl") {
+			t.Errorf("error %q does not name the offending value %q", err, "ctrl+capsl")
 		}
 	})
 }

@@ -204,6 +204,7 @@ Default gestures (reconfigurable — see
 | triple tap | correct the whole typed phrase |
 | double tap with text selected | correct the selected range only |
 | Shift + right Ctrl | correct the last word **and** switch the layout |
+| Ctrl + right Alt | report a wrong conversion — append the last before/after pair to the report log (`conversions.log`); the text in the field is left untouched |
 
 Words already in the target layout and mixed-script words are converted
 point-wise — only the foreign letters change.

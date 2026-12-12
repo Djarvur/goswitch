@@ -34,7 +34,11 @@ const (
 	dictENFile  = "dict_en.go"
 	trigramFile = "trigrams.go"
 
-	filePerm = 0o644
+	// filePerm is 0600, not 0644: the generated dictionaries are committed
+	// to git — perms never survive git anyway, and the strict default is
+	// the safe shape for a dev-machine write (gosec G306 under
+	// golangci-lint 2.16.0).
+	filePerm = 0o600
 
 	// maxTrigramsPerLang caps each trigram table; the golden test pins the
 	// ceiling loudly.

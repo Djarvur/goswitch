@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/Djarvur/goswitch/internal/detect"
 	"github.com/Djarvur/goswitch/internal/engine"
 	"github.com/Djarvur/goswitch/internal/hotkey"
+	"github.com/Djarvur/goswitch/internal/report"
 	"github.com/Djarvur/goswitch/internal/session"
 )
 
@@ -11464,5 +11466,281 @@ func TestReplayWezterm1921_KeysDuringWindowRideAfterCommit(t *testing.T) {
 	got := sink.opLog()
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
 		t.Errorf("op log tail = %q, want the held-key order %q (deletes → commit → held keys)", got, want)
+	}
+}
+
+// --- The conversions.log report corpus (quick task 261212-ido) ---
+
+// reportApp is the corpus's report attempt appid — the fakeAppid answer
+// the done and skipped rounds carry into their Record.
+const reportApp = "org.test.App"
+
+// reporterSink builds the test sink pair: a buffered channel plus the
+// UseReporter function that hands records into it. The handoff in the
+// actor runs on its own goroutine (the keypress never waits on I/O), so
+// the channel is the observation point.
+func reporterSink() (records chan report.Record, sink func(rec report.Record)) {
+	ch := make(chan report.Record, 8)
+
+	return ch, func(r report.Record) { ch <- r }
+}
+
+// pressReportCombo feeds the default ctrl+alt_r press: the Alt_R press
+// under held Control — the press-side wire truth (the held mask is the
+// binding's ModMask minus the key's own family bit).
+func pressReportCombo(a *session.Actor) bool {
+	return a.HandleKey(engine.EngineEvent{Keyval: hotkey.KeyvalAltR, Mods: engine.MaskControl})
+}
+
+// reportChord is the corpus's default ctrl+alt_r binding: wire-equal to
+// hotkey.ParseBinding("ctrl+alt_r") — the held Control plus the Alt_R
+// press's own family bit (Mod1) — the superSpaceChord literal precedent.
+func reportChord() hotkey.Binding {
+	return hotkey.Binding{Keyval: hotkey.KeyvalAltR, ModMask: hotkey.MaskControl | hotkey.MaskMod1}
+}
+
+// awaitRecord receives one record with a deadline — the handoff goroutine
+// is asynchronous, the test never spins.
+func awaitRecord(t *testing.T, ch chan report.Record) report.Record {
+	t.Helper()
+
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(2 * time.Second):
+		t.Fatalf("no record within the deadline — the report handoff never delivered")
+
+		return report.Record{}
+	}
+}
+
+// waitNoRecord asserts the channel stays empty over a short settle window
+// — the negative pins (nothing-to-report, disabled binding) are
+// observable silences.
+func waitNoRecord(t *testing.T, ch chan report.Record) {
+	t.Helper()
+
+	time.Sleep(100 * time.Millisecond)
+	if len(ch) != 0 {
+		t.Fatalf("channel holds %d record(s), want 0 — no report must be handed off", len(ch))
+	}
+}
+
+// settleDoneRound drives one full level-1 correction round (the
+// TestActor_DoubleTapCorrects form): type wordEN, the honest pre-gesture
+// push, the double tap, expiry, the Require answer and the two-phase
+// completion — the flush lands logCorrectionDone (and with it the report
+// corpus's rememberAttempt capture).
+func settleDoneRound(t *testing.T, a *session.Actor, sink *fakeSink) {
+	t.Helper()
+
+	typeWord(a, wordEN)
+	honestPush(a)
+	tapShift(a)
+	tapShift(a)
+	a.ExpiryAt(expiryAfterWindow)
+
+	if got := sink.requireCount(); got != 1 {
+		t.Fatalf("RequireSurroundingText calls after double tap = %d, want 1", got)
+	}
+	a.HandleSurroundingText("abc "+wordEN, runeLen("abc "+wordEN), runeLen("abc "+wordEN))
+	a.HandleSurroundingText("abc ", 4, 4) // the two-phase completion — the flush commits and logs done
+	if texts := sink.commitTexts(); len(texts) != 1 || texts[0] != wordRU {
+		t.Fatalf("commits = %q, want exactly one %q — the round did not settle", texts, wordRU)
+	}
+}
+
+// TestReport_DoneAttemptLogged pins the core gesture (decision 1/2/4): a
+// performed correction remembered, then the ctrl+alt_r press CONSUMES the
+// key, hands exactly ONE record off (done — the round's pair, level 1,
+// en2ru, the appid at attempt time, the wall-clock ts) and never touches
+// the field. The journal carries only the text-free INFO outcomes — the
+// pair's text never enters any log level (the D-20 pin).
+func TestReport_DoneAttemptLogged(t *testing.T) {
+	buf := captureLogs(t)
+	a, sink := wiredActor()
+	a.SetOptions(session.Options{ReportCombo: reportChord()})
+	a.UseAppid(fakeAppid{app: reportApp})
+	ch, sinkFn := reporterSink()
+	a.UseReporter(sinkFn)
+
+	settleDoneRound(t, a, sink)
+
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("report combo press transited — the report branch must own and consume it")
+	}
+	rec := awaitRecord(t, ch)
+	if rec.Outcome != "done" {
+		t.Errorf("outcome = %q, want \"done\"", rec.Outcome)
+	}
+	if rec.Before != wordEN || rec.After != wordRU {
+		t.Errorf("pair = %q→%q, want %q→%q — the round's own pair", rec.Before, rec.After, wordEN, wordRU)
+	}
+	if rec.Level != 1 {
+		t.Errorf("level = %d, want 1 — the two-phase level-1 ladder", rec.Level)
+	}
+	if rec.Dir != report.DirEnRu {
+		t.Errorf("dir = %q, want %q — Latin token", rec.Dir, report.DirEnRu)
+	}
+	if rec.App != reportApp {
+		t.Errorf("app = %q, want %q — the appid captured at attempt time", rec.App, reportApp)
+	}
+	if rec.LatencyMS < 0 {
+		t.Errorf("latency_ms = %d, want >= 0", rec.LatencyMS)
+	}
+	if rec.TS.IsZero() {
+		t.Error("ts is the zero time — the attempt's wall clock must ride the record")
+	}
+
+	logged := buf.String()
+	if !strings.Contains(logged, `"msg":"combo","kind":"report"`) {
+		t.Errorf("combo entry record missing; log:\n%s", logged)
+	}
+	if !strings.Contains(logged, `"msg":"conversion report","outcome":"logged"`) {
+		t.Errorf("logged outcome record missing; log:\n%s", logged)
+	}
+	// The D-20 pin: the pair's text exists ONLY in the handed-off record —
+	// the journal never carries it on any level.
+	if strings.Contains(logged, wordEN) || strings.Contains(logged, wordRU) {
+		t.Errorf("journal carries the pair's text (D-20 violation); log:\n%s", logged)
+	}
+}
+
+// TestReport_AttemptIsACopy pins the immutability: after the done round
+// the buffer keeps accepting text, yet the NEXT report hands off the SAME
+// record byte-for-byte — the remembered attempt is an immutable string
+// snapshot, never a live view of mutable state.
+func TestReport_AttemptIsACopy(t *testing.T) {
+	a, sink := wiredActor()
+	a.SetOptions(session.Options{ReportCombo: reportChord()})
+	a.UseAppid(fakeAppid{app: reportApp})
+	ch, sinkFn := reporterSink()
+	a.UseReporter(sinkFn)
+
+	settleDoneRound(t, a, sink)
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("first report press transited")
+	}
+	first := awaitRecord(t, ch)
+
+	// Keep typing into the buffer — the remembered attempt must not move.
+	typeWord(a, "more")
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("second report press transited")
+	}
+	second := awaitRecord(t, ch)
+
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("second record = %+v, want the first %+v byte-same — the snapshot moved", second, first)
+	}
+}
+
+// TestReport_SkippedAttemptLogged pins the refused-attempt capture
+// (decision 4): an empty-buffer refusal (the double tap over an empty
+// buffer) is remembered with its reason slug; the report hands off
+// outcome=skipped with the reason and NO before/after at all (the
+// omitempty discipline — the writer corpus pins the exact JSON shape).
+func TestReport_SkippedAttemptLogged(t *testing.T) {
+	buf := captureLogs(t)
+	a, _ := wiredActor()
+	a.SetOptions(session.Options{ReportCombo: reportChord()})
+	ch, sinkFn := reporterSink()
+	a.UseReporter(sinkFn)
+
+	tapShift(a)
+	tapShift(a)
+	a.ExpiryAt(expiryAfterWindow) // empty buffer — the empty-buffer refusal
+
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("report combo press transited")
+	}
+	rec := awaitRecord(t, ch)
+	if rec.Outcome != "skipped" {
+		t.Errorf("outcome = %q, want \"skipped\"", rec.Outcome)
+	}
+	if rec.Reason != "empty-buffer" {
+		t.Errorf("reason = %q, want \"empty-buffer\"", rec.Reason)
+	}
+	if rec.Before != "" || rec.After != "" {
+		t.Errorf("pair = %q→%q, want empty — a text-less refusal carries no text", rec.Before, rec.After)
+	}
+	if !strings.Contains(buf.String(), `"msg":"correction skipped","reason":"empty-buffer"`) {
+		t.Errorf("the refusal INFO record missing; log:\n%s", buf.String())
+	}
+}
+
+// TestReport_NothingToReport pins the empty-memory no-op (decision 4): a
+// fresh actor's press consumes the key, hands off NOTHING and logs the
+// text-free nothing-to-report INFO.
+func TestReport_NothingToReport(t *testing.T) {
+	buf := captureLogs(t)
+	a, _ := wiredActor()
+	a.SetOptions(session.Options{ReportCombo: reportChord()})
+	ch, sinkFn := reporterSink()
+	a.UseReporter(sinkFn)
+
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("report combo press transited — a wired binding consumes even with no attempts")
+	}
+	waitNoRecord(t, ch)
+	if !strings.Contains(buf.String(), `"msg":"conversion report","outcome":"nothing-to-report"`) {
+		t.Errorf("nothing-to-report INFO missing; log:\n%s", buf.String())
+	}
+}
+
+// TestReport_DisabledBindingTransits pins the off reading (decision 3):
+// at the zero-value Options the ctrl+alt_r press transits untouched — no
+// consumption, no INFO combo record, no sink call.
+func TestReport_DisabledBindingTransits(t *testing.T) {
+	buf := captureLogs(t)
+	a, _ := wiredActor()
+	ch, sinkFn := reporterSink()
+	a.UseReporter(sinkFn)
+
+	if consume := pressReportCombo(a); consume {
+		t.Fatalf("report press consumed with no binding configured — the zero value must be disabled")
+	}
+	waitNoRecord(t, ch)
+	if strings.Contains(buf.String(), `"kind":"report"`) {
+		t.Errorf("combo record present with the binding off; log:\n%s", buf.String())
+	}
+}
+
+// TestReport_HotReloadFolds pins the CONF-02 wiring of report_combo (the
+// applySnapshot fold with the EMPTY-DISABLES twist, the
+// mode_switch_chord form): the document's report_combo folds per event —
+// an explicit "" DISABLES the live binding (transit, not last-good), and
+// a NON-empty invalid name (impossible from a validated document) keeps
+// the last-good binding.
+func TestReport_HotReloadFolds(t *testing.T) {
+	a, _ := wiredActor()
+	a.SetOptions(session.Options{ReportCombo: reportChord()})
+	src := &reloadSource{cfg: reloadCfg(300, "shift+ctrl_r")} // defaults carry ctrl+alt_r
+	a.AttachConfig(src)
+
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("report press transited under the default document — the binding must be live")
+	}
+
+	// A NON-empty invalid name (impossible from a validated document)
+	// keeps the LAST-GOOD binding — the fold refuses the parse, the live
+	// ctrl+alt_r survives.
+	broken := reloadCfg(300, "shift+ctrl_r")
+	broken.Hotkeys.ReportCombo = "ctrl+capsl" // not in the closed tables
+	src.set(broken)
+	if consume := pressReportCombo(a); !consume {
+		t.Fatalf("report press transited after the invalid reload — last-good must hold (D-32)")
+	}
+
+	// The explicit "" disables — the fold must CLEAR the live binding
+	// (never keep last-good), the mode_switch_chord empty twist. After the
+	// clear a further invalid name would keep the cleared state (there is
+	// no last-good binding anymore) — the fold form is pinned exactly by
+	// this order.
+	disabled := reloadCfg(300, "shift+ctrl_r")
+	disabled.Hotkeys.ReportCombo = ""
+	src.set(disabled)
+	if consume := pressReportCombo(a); consume {
+		t.Fatalf("report consumed after the empty reload — empty must DISABLE, not keep last-good")
 	}
 }
