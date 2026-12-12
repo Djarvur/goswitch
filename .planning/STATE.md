@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.2
 status: Awaiting next milestone
 stopped_at: "v1.2: веха закрыта и заархивирована (PR #28, 4044ff8); релиз v1.2.0 опубликован 2026-11-06; next: /gsd-new-milestone"
-last_updated: "2026-11-08T16:45:00.000Z"
+last_updated: "2026-12-12T10:47:48.614Z"
 last_activity: 2026-11-08
 last_activity_desc: Quick task 261108-qwa — linux/arm64 в релизных бинарниках (goreleaser + README RU/EN)
-state_head: 41eae668e755c2ed5b0d2711668563fd83940a9d
+state_head: 24f4f29f5520fbd0391c1a592ddf87df859b79a1
 milestone_name: Терминалы и видимость приложений
 current_phase: 13
 current_phase_name: A11Y — рецепты Telegram/ZCode
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-10-31)
 Phase: Milestone v1.2 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-11-08 — Quick task 261108-qwa: linux/arm64 в релизных бинарниках (goreleaser + README RU/EN)
+Last activity: 2026-12-12 - Completed quick task 261212-ido: Хоткей report_combo — запись последней конвертации было/стало в JSONL-лог
 
 ## Performance Metrics
 
@@ -154,6 +154,7 @@ Recent decisions affecting current work:
 | 261108-qwa | Релизы: linux/arm64 в оба билда goreleaser (A7 исполнен, запрос владельца 2026-11-08) + обе архитектуры в README RU/EN | 2026-11-08 | b485d2f | [261108-qwa-relizy-dobavit-linux-arm64-k-reliznym-bi](./quick/261108-qwa-relizy-dobavit-linux-arm64-k-reliznym-bi/) |
 | 261109-iqr | README RU/EN: раздел «Альтернативы» (6 проектов по исходникам) + docs/IDEAS.md — реестр 32 идей для заимствования | 2026-11-09 | 9a8a3c2 | [261109-iqr-alternatives-readme-ideas-registry](./quick/261109-iqr-alternatives-readme-ideas-registry/) |
 | 261111-i9r | README RU/EN: «Протестировано»/«Где предположительно заработает» — Ubuntu 24.04/GNOME 46 + критерий GNOME-on-Wayland-с-IBus, границы arm64/GNOME>46/без-IBus/X11 | 2026-11-11 | cc61ecc | [261111-distro-info-readme](./quick/261111-distro-info-readme/) |
+| 261212-ido | Хоткей report_combo (дефолт ctrl+alt_r): запись последней конвертации было/стало в JSONL-лог ~/.local/state/goswitch/conversions.log для анализа и исправления таблиц | 2026-12-12 | 24f4f29 | [261212-ido-add-a-report-wrong-conversion-hotkey-a-c](./quick/261212-ido-add-a-report-wrong-conversion-hotkey-a-c/) |
 
 ## Deferred Items
 
